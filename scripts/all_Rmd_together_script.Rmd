@@ -1134,77 +1134,27 @@ png("figura_snps_circos.png", width = 9, height = 8, units = "in", res = 600)
 plot_circos()
 dev.off()
 ```
-## Teste - Precisa de alguns ajustes
+
+## Teste - Quantos SNPs caem em regiões teloméricas
 
 ```{r}
-# ---- Parâmetros do teste ----
-usar_todas <- TRUE                  # TRUE = todas as anotações de cada variante (como o SnpEff)
-                                    # FALSE = só a primeira anotação (lógica do resto do pipeline)
-classes_aa <- "missense_variant"    # classes incluídas; NULL = todas com substituição simples
+vcf <- fread("no_maf_no_repeat/snps_dalata_annotated.norepeats60.vcf.gz", skip = "#CHROM", select = 1:5)
+setnames(vcf, c("chrom", "pos", "id", "ref", "alt"))
 
-# Código de 3 letras (HGVS.p) para 1 letra
-aa3to1 <- c(Ala = "A", Arg = "R", Asn = "N", Asp = "D", Cys = "C", Gln = "Q",
-            Glu = "E", Gly = "G", His = "H", Ile = "I", Leu = "L", Lys = "K",
-            Met = "M", Phe = "F", Pro = "P", Ser = "S", Thr = "T", Trp = "W",
-            Tyr = "Y", Val = "V", Ter = "*", `*` = "*")
-aa_levels <- c("A","R","N","D","C","Q","E","G","H","I","L","K","M","F","P","S","T","W","Y","V","*")
+snps <- vcf[nchar(ref) == 1 & nchar(alt) == 1]
 
-# ---- 0. Garante o fix_df (removido no chunk ann_lof) ----
-# Se ele não estiver na sessão, lê só as colunas fixas e o INFO direto do VCF, sem vcfR.
-if (!exists("fix_df")) {
-  fix_df <- fread(vcf_file, skip = "#CHROM", select = c(1, 2, 4, 5, 8),
-                  col.names = c("CHROM", "POS", "REF", "ALT", "INFO"))
+bed <- fread("Embrapa_UFG_Dala_nuclear_0.9.fa_terminal_telomeres.bed", select = 1:3)
+setnames(bed, c("chrom", "start", "end"))
+
+# converte o BED para 1-based, fechado nos dois lados, igual ao VCF
+bed[, start1 := start + 1L]
+
+snps[, em_telomero := FALSE]
+for (i in seq_len(nrow(bed))) {
+  snps[chrom == bed$chrom[i] & pos >= bed$start1[i] & pos <= bed$end[i],
+       em_telomero := TRUE]
 }
 
-# ---- 1. Uma linha por anotação (efeito) ----
-ann_str  <- str_match(fix_df$INFO, "ANN=([^;]+)")[, 2]
-ann_list <- strsplit(ann_str, ",", fixed = TRUE)
-if (!usar_todas) ann_list <- lapply(ann_list, function(x) x[1])
-
-ann_all <- data.table(
-  var_idx = rep(seq_along(ann_list), lengths(ann_list)),
-  ann     = unlist(ann_list, use.names = FALSE)
-)
-rm(ann_str, ann_list)
-
-# mantém só efeitos que têm HGVS.p (campo 11 do ANN começa com "p.")
-ann_all <- ann_all[!is.na(ann) & grepl("|p.", ann, fixed = TRUE)]
-
-# ---- 2. Campos 2 (Annotation) e 11 (HGVS.p) ----
-ann_cols <- split_pipe(ann_all$ann, c(Annotation = 2, HGVS_p = 11))
-ann_all[, Annotation := ann_cols$Annotation]
-ann_all[, HGVS_p     := ann_cols$HGVS_p]
-ann_all[, ann := NULL]
-rm(ann_cols)
-
-# ---- 3. Substituições simples: p.Ala123Thr, p.Gln10* ----
-m <- str_match(ann_all$HGVS_p, "^p\\.([A-Z][a-z]{2})\\d+([A-Z][a-z]{2}|\\*)$")
-ann_all[, aa_ref := unname(aa3to1[m[, 2]])]
-ann_all[, aa_alt := unname(aa3to1[m[, 3]])]
-
-cat("Efeitos com HGVS.p:", nrow(ann_all), "\n")
-cat("Com substituição simples:", sum(!is.na(ann_all$aa_ref) & !is.na(ann_all$aa_alt)), "\n")
-print(ann_all[!is.na(aa_ref), .N, by = Annotation][order(-N)])
-
-aa_sub <- ann_all[!is.na(aa_ref) & !is.na(aa_alt)]
-if (!is.null(classes_aa)) aa_sub <- aa_sub[Annotation %in% classes_aa]
-
-# ---- 4. Tabela Ref x Alt ----
-aa_mat <- table(Ref = factor(aa_sub$aa_ref, levels = aa_levels),
-                Alt = factor(aa_sub$aa_alt, levels = aa_levels))
-print(aa_mat)
-
-cat("Total de mudanças contadas:", sum(aa_mat), "\n")
-cat("Variantes distintas:", uniqueN(aa_sub$var_idx), "\n")
-
-# ---- 5. Matriz em heatmap ----
-as.data.frame(aa_mat) %>%
-  ggplot(aes(x = Alt, y = forcats::fct_rev(Ref), fill = Freq)) +
-  geom_tile(color = "white") +
-  geom_text(data = ~ filter(.x, Freq > 0), aes(label = Freq), size = 2.8) +
-  scale_fill_gradient(low = "white", high = "#D55E00", name = "Count") +
-  labs(title = "Amino acid changes", x = "Alternative amino acid", y = "Reference amino acid") +
-  theme_minimal(base_size = 11) +
-  theme(panel.grid = element_blank())
+cat("SNPs no VCF:", nrow(snps), "\n")
+cat("SNPs em regiões teloméricas:", sum(snps$em_telomero), "\n")
 ```
-
